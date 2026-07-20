@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>NeoChat</title>
     <script src="/socket.io/socket.io.js"></script>
+    <script src="https://unpkg.com/html5-qrcode"></script>
     
     <style>
         :root {
@@ -56,6 +57,8 @@
         .btn:disabled { opacity: 0.5; cursor: not-allowed; box-shadow: none; }
         .btn-secondary { background: transparent; border: 1px solid var(--border-color); color: var(--text-primary); padding: 10px 14px; border-radius: 8px; cursor: pointer; font-size: 0.9rem; transition: 0.2s; }
         .btn-secondary:hover { background: rgba(255,255,255,0.05); }
+        .btn-danger { background: rgba(239,68,68,0.1); border: 1px solid rgba(239,68,68,0.3); color: #ef4444; }
+        .btn-danger:hover { background: #ef4444; color: #fff; }
 
         .auth-form { display: none; animation: fadeIn 0.25s; }
         .auth-form.active { display: block; }
@@ -84,7 +87,6 @@
         
         .file-attachment { display: flex; align-items: center; gap: 10px; background: rgba(0,0,0,0.2); padding: 8px 12px; border-radius: 6px; margin-top: 5px; text-decoration: none; color: inherit; }
         
-        /* Стили кастомных медиаплееров */
         .custom-player { display: flex; align-items: center; gap: 10px; background: rgba(0,0,0,0.2); padding: 8px 12px; border-radius: 8px; margin-top: 8px; min-width: 220px; }
         .play-btn { background: var(--accent); border: none; width: 30px; height: 30px; border-radius: 50%; color: white; cursor: pointer; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
         .progress-bar-container { flex: 1; height: 4px; background: rgba(255,255,255,0.2); border-radius: 2px; position: relative; cursor: pointer; }
@@ -121,6 +123,8 @@
         .admin-content { flex: 1; padding: 20px; overflow-y: auto; }
         .admin-panel { display: none; }
         .admin-panel.active { display: block; }
+        
+        .session-item { padding: 12px; border: 1px solid var(--border-color); border-radius: 8px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; background: rgba(255,255,255,0.02); }
 
         @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
         @keyframes slideUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
@@ -167,12 +171,12 @@
                 <div id="auth-error" class="error-text"></div>
             </div>
             <div class="auth-right" id="qr-section">
-                <div style="font-weight: 700; font-size: 1.05rem; color: #ffffff;">Быстрый вход по QR</div>
+                <div style="font-weight: 700; font-size: 1.05rem; color: #ffffff;">Вход по QR-коду</div>
                 <div id="qr-container">
                     <div class="spinner" style="margin: 60px auto;"></div>
                 </div>
                 <div style="font-size: 0.8rem; color: var(--text-secondary); line-height: 1.4; max-width: 220px;">
-                    Отсканируйте код камерой телефона
+                    Для входа отсканируйте код или введите <b id="qr-text-code" style="color:var(--accent);"></b> в настройках сессий на телефоне
                 </div>
             </div>
         </div>
@@ -304,15 +308,55 @@
                 <div><div style="font-size:0.95rem; font-weight: 500;">Уведомления на экране</div><div style="font-size:0.75rem; color:var(--text-secondary);">Всплывающие окна сообщений</div></div>
                 <label class="switch"><input type="checkbox" id="notifications-toggle" onchange="toggleNotifications(this)"><span class="slider"></span></label>
             </div>
+            
             <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 4px 0;">
+            
             <div style="display:flex; justify-content:space-between; align-items:center; padding: 4px 0;">
                 <span style="font-size:0.95rem; font-weight: 500;">Безопасность</span>
                 <button onclick="openPasswordModal(); closeModal('profile-modal');" class="btn-secondary">Изменить пароль</button>
             </div>
+            
+            <div style="display:flex; justify-content:space-between; align-items:center; padding: 4px 0;">
+                <div><div style="font-size:0.95rem; font-weight: 500;">Мои устройства</div><div style="font-size:0.75rem; color:var(--text-secondary);">Управление активными входами</div></div>
+                <button onclick="openSessionsModal(); closeModal('profile-modal');" class="btn-secondary">Сессии</button>
+            </div>
+
             <div style="display:flex; flex-direction:column; gap:10px; margin-top: 8px;">
                 <button onclick="saveProfile()" class="btn">Сохранить изменения</button>
-                <button onclick="logout()" class="btn-secondary" style="color:#f87171; text-align:center; border-color: rgba(248,113,113,0.3);">Выйти из аккаунта</button>
+                <button onclick="logout()" class="btn-secondary btn-danger" style="text-align:center;">Выйти из аккаунта</button>
                 <button onclick="closeModal('profile-modal')" class="btn-secondary" style="text-align:center;">Закрыть</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="sessions-modal" class="modal" style="z-index: 1200;">
+        <div class="auth-card modal-box" style="width: 440px;">
+            <div style="font-weight: 700; font-size: 1.2rem; text-align: center;">Управление сессиями</div>
+            
+            <div style="background: rgba(59, 130, 246, 0.1); border: 1px solid var(--accent); padding: 16px; border-radius: 12px; text-align: center;">
+                <div style="font-weight: 600; margin-bottom: 8px;">Вход на другом устройстве</div>
+                <div style="font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 12px;">Вы можете отсканировать QR-код с экрана компьютера или ввести код вручную.</div>
+                
+                <button id="scan-qr-btn" onclick="startScanner()" class="btn" style="margin-bottom: 10px;">📷 Сканировать QR код</button>
+                
+                <div id="scanner-container" class="hidden" style="margin-bottom: 10px; border-radius: 8px; overflow: hidden; background: #000;">
+                    <div id="reader" width="100%"></div>
+                    <button onclick="stopScanner()" class="btn-secondary" style="margin-top: 8px; width: 100%;">Отменить сканирование</button>
+                </div>
+
+                <div style="display: flex; gap: 8px;">
+                    <input type="text" id="manual-qr-code" placeholder="Или введите код (qr_...)" style="margin: 0; flex: 1;">
+                    <button onclick="submitManualQR()" class="btn-secondary" style="background: var(--accent); color: white; border: none;">ОК</button>
+                </div>
+            </div>
+
+            <div style="font-weight: 600; margin-top: 10px;">Активные сеансы:</div>
+            <div id="sessions-list" style="display:flex; flex-direction:column; max-height: 200px; overflow-y: auto;">
+                <div style="text-align: center; color: var(--text-secondary); font-size: 0.85rem;">Загрузка...</div>
+            </div>
+
+            <div style="display:flex; gap:10px; margin-top:8px;">
+                <button onclick="closeModal('sessions-modal'); openModal('profile-modal');" class="btn-secondary" style="width: 100%; text-align:center;">Назад в профиль</button>
             </div>
         </div>
     </div>
@@ -411,7 +455,7 @@
         function renderAdminList(type, query) {
             const listEl = document.getElementById(type === 'verify' ? 'admin-verify-list' : 'admin-ban-list');
             const filtered = globalAllUsers.filter(u => {
-                if (type === 'ban' && u.username === 'ZberMak') return false; // Запрет на бан себя
+                if (type === 'ban' && u.username === 'ZberMak') return false; 
                 return u.username.toLowerCase().includes(query.toLowerCase());
             });
             listEl.innerHTML = filtered.map(u => `
@@ -420,10 +464,10 @@
                         <img src="${u.avatar}" width="30" height="30" style="border-radius:50%; object-fit:cover;">
                         <span>${u.username} ${u.isVerified ? '<span class="verify-badge">✓</span>' : ''} ${u.isBanned ? '<span style="color:#f87171; font-size:0.8rem;">(Забанен)</span>' : ''}</span>
                     </div>
-                    <div class="switch">
+                    <label class="switch">
                         <input type="checkbox" ${ (type === 'verify' ? u.isVerified : u.isBanned) ? 'checked' : '' } onchange="adminAction('${type}', '${u.username}', this.checked, this)">
                         <span class="slider"></span>
-                    </div>
+                    </label>
                 </div>
             `).join('');
         }
@@ -466,6 +510,91 @@
             } 
         });
 
+        // --- ЛОГИКА УПРАВЛЕНИЯ СЕССИЯМИ И СКАНЕР QR ---
+        let html5QrcodeScanner = null;
+
+        function openSessionsModal() {
+            socket.emit('get_sessions', currentUser.username);
+            document.getElementById('manual-qr-code').value = '';
+            document.getElementById('sessions-list').innerHTML = '<div style="text-align: center; color: var(--text-secondary); font-size: 0.85rem;">Загрузка...</div>';
+            openModal('sessions-modal');
+        }
+
+        socket.on('sessions_list', (sessions) => {
+            const listEl = document.getElementById('sessions-list');
+            if(sessions.length === 0) { listEl.innerHTML = '<div style="text-align: center; color: var(--text-secondary); font-size: 0.85rem;">Нет активных сессий</div>'; return; }
+            
+            listEl.innerHTML = sessions.map(s => {
+                const isCurrent = s.socketId === socket.id;
+                const date = new Date(s.time).toLocaleString();
+                const btn = isCurrent ? '<span style="color:var(--accent); font-size:0.8rem; font-weight:bold;">Это устройство</span>' : `<button onclick="terminateSession('${s.socketId}')" class="btn-secondary btn-danger" style="padding:4px 8px; font-size:0.75rem;">Завершить</button>`;
+                
+                return `
+                <div class="session-item">
+                    <div style="font-size: 0.85rem;">
+                        <div style="font-weight: 600;">IP: ${s.ip}</div>
+                        <div style="color: var(--text-secondary); font-size: 0.75rem; max-width:200px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${s.userAgent}</div>
+                        <div style="color: var(--text-secondary); font-size: 0.7rem;">Вход: ${date}</div>
+                    </div>
+                    <div>${btn}</div>
+                </div>`;
+            }).join('');
+        });
+
+        function terminateSession(targetSocketId) {
+            if(confirm('Точно завершить сеанс на этом устройстве?')) {
+                socket.emit('terminate_session', targetSocketId);
+            }
+        }
+
+        socket.on('force_logout', (msg) => {
+            showAlert(msg, 'Сеанс завершен');
+            setTimeout(logout, 2000);
+        });
+
+        function submitManualQR() {
+            const code = document.getElementById('manual-qr-code').value.trim();
+            if(!code) { showAlert('Введите код из QR', 'Ошибка'); return; }
+            socket.emit('confirm_qr_login', { sessionId: code, username: currentUser.username });
+            document.getElementById('manual-qr-code').value = '';
+            showAlert('Если код верный, устройство будет авторизовано', 'Готово');
+        }
+
+        function startScanner() {
+            document.getElementById('scanner-container').classList.remove('hidden');
+            document.getElementById('scan-qr-btn').classList.add('hidden');
+            html5QrcodeScanner = new Html5QrcodeScanner("reader", { fps: 10, qrbox: {width: 250, height: 250} }, false);
+            html5QrcodeScanner.render(onScanSuccess, onScanFailure);
+        }
+
+        function stopScanner() {
+            if(html5QrcodeScanner) {
+                html5QrcodeScanner.clear();
+                document.getElementById('scanner-container').classList.add('hidden');
+                document.getElementById('scan-qr-btn').classList.remove('hidden');
+            }
+        }
+
+        function onScanSuccess(decodedText, decodedResult) {
+            if(decodedText.includes('session=')) {
+                const sessionId = decodedText.split('session=')[1];
+                socket.emit('confirm_qr_login', { sessionId, username: currentUser.username });
+                stopScanner();
+                showAlert('Устройство успешно авторизовано!', 'Успех');
+            } else {
+                showAlert('Неверный QR-код', 'Ошибка');
+            }
+        }
+
+        function onScanFailure(error) { /* Игнорируем фоновые ошибки сканирования */ }
+
+        socket.on('qr_generated', ({ qrImage, sessionId }) => { 
+            if (!isMobileDevice) {
+                document.getElementById('qr-container').innerHTML = `<img src="${qrImage}" alt="QR">`; 
+                document.getElementById('qr-text-code').innerText = sessionId;
+            }
+        });
+
         async function toggleNotifications(checkbox) {
             if (!('Notification' in window)) { showAlert('Ваш браузер не поддерживает уведомления', 'Ошибка'); checkbox.checked = false; return; }
             if (checkbox.checked) {
@@ -506,7 +635,6 @@
         });
 
         socket.on('auth_error', (err) => document.getElementById('auth-error').innerText = err);
-        socket.on('qr_generated', ({ qrImage }) => { if (!isMobileDevice) document.getElementById('qr-container').innerHTML = `<img src="${qrImage}" alt="QR">`; });
         function logout() { deleteCookie('neochat_session'); location.reload(); }
 
         function previewAvatar(input) { if (input.files && input.files[0]) { const reader = new FileReader(); reader.onload = e => { tempProfileAvatar = e.target.result; document.getElementById('profile-avatar-preview').src = tempProfileAvatar; }; reader.readAsDataURL(input.files[0]); } }
@@ -563,10 +691,8 @@
             messages.forEach(msg => appendMessageToUI(msg));
         });
 
-        // Функция форматирования времени для кастомных плееров
         function formatTime(seconds) { const m = Math.floor(seconds / 60); const s = Math.floor(seconds % 60); return `${m}:${s < 10 ? '0' : ''}${s}`; }
 
-        // Общие обработчики для кастомного Видео и Аудио плеера
         function playPauseMedia(btn) {
             const media = btn.parentElement.parentElement.querySelector('video') || btn.parentElement.querySelector('audio');
             if (media.paused) { media.play(); btn.innerText = '⏸'; } else { media.pause(); btn.innerText = '▶'; }

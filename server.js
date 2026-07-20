@@ -30,6 +30,7 @@ function writeData(file, data) {
 }
 
 const qrSessions = {};
+const activeSessions = new Map(); // Хранилище активных подключений: socket.id -> данные сессии
 
 app.get('/api/poll', (req, res) => {
     const username = req.query.username;
@@ -39,8 +40,6 @@ app.get('/api/poll', (req, res) => {
     const chats = readData(chatsFile);
 
     if (!users[username]) return res.status(404).json({ error: 'User not found' });
-    
-    // Возвращаем причину бана, если она есть
     if (users[username].isBanned) return res.status(403).json({ banned: true, reason: users[username].banReason || 'Причина не указана' });
 
     const myChats = new Set();
@@ -79,13 +78,21 @@ app.get('/api/poll', (req, res) => {
 });
 
 io.on('connection', (socket) => {
+    const userAgent = socket.request.headers['user-agent'] || 'Неизвестное устройство';
+    let ip = socket.handshake.address;
+    if (ip === '::1') ip = 'localhost';
+
+    socket.on('disconnect', () => {
+        activeSessions.delete(socket.id);
+    });
+
     socket.on('request_qr', async () => {
         const sessionId = 'qr_' + Math.random().toString(36).substring(2, 15);
         qrSessions[sessionId] = { socketId: socket.id, status: 'pending' };
         try {
             const url = `neochat://login?session=${sessionId}`;
             const qrImage = await QRCode.toDataURL(url, { color: { dark: '#000000', light: '#ffffff' }, margin: 2, width: 190 });
-            socket.emit('qr_generated', { qrImage, sessionId });
+            socket.emit('qr_generated', { qrImage, sessionId, url });
         } catch (err) { console.error(err); }
     });
 
@@ -93,15 +100,21 @@ io.on('connection', (socket) => {
         const session = qrSessions[sessionId];
         if (session && session.status === 'pending') {
             const users = readData(usersFile);
-            io.to(session.socketId).emit('login_success', users[username]);
-            delete qrSessions[sessionId];
+            if (users[username]) {
+                io.to(session.socketId).emit('login_success', users[username]);
+                delete qrSessions[sessionId];
+            }
         }
     });
 
+    function registerSession(username) {
+        activeSessions.set(socket.id, { socketId: socket.id, username, ip, userAgent, time: Date.now() });
+    }
+
     socket.on('auth_with_cookie', (username) => {
         const users = readData(usersFile);
-        if (users[username]) {
-            if (users[username].isBanned) return socket.emit('cookie_auth_failed');
+        if (users[username] && !users[username].isBanned) {
+            registerSession(username);
             socket.emit('login_success', users[username]);
         } else {
             socket.emit('cookie_auth_failed');
@@ -111,16 +124,9 @@ io.on('connection', (socket) => {
     socket.on('register', ({ username, password }) => {
         const users = readData(usersFile);
         if (users[username]) return socket.emit('auth_error', 'Пользователь с таким ником уже существует');
-        users[username] = {
-            username,
-            password,
-            theme: 'dark',
-            blocked: [],
-            isVerified: username === 'ZberMak',
-            isBanned: false,
-            avatar: defaultUserAvatar
-        };
+        users[username] = { username, password, theme: 'dark', blocked: [], isVerified: username === 'ZberMak', isBanned: false, avatar: defaultUserAvatar };
         writeData(usersFile, users);
+        registerSession(username);
         socket.emit('login_success', users[username]);
     });
 
@@ -129,7 +135,32 @@ io.on('connection', (socket) => {
         const user = users[username];
         if (!user || user.password !== password) return socket.emit('auth_error', 'Неверный логин или пароль');
         if (user.isBanned) return socket.emit('auth_error', 'Ваш аккаунт заблокирован. Причина: ' + (user.banReason || 'Не указана'));
+        registerSession(username);
         socket.emit('login_success', user);
+    });
+
+    // --- УПРАВЛЕНИЕ СЕССИЯМИ ---
+    socket.on('get_sessions', (username) => {
+        const sessions = [];
+        for (const [id, data] of activeSessions.entries()) {
+            if (data.username === username) sessions.push(data);
+        }
+        socket.emit('sessions_list', sessions);
+    });
+
+    socket.on('terminate_session', (targetSocketId) => {
+        const targetSession = activeSessions.get(targetSocketId);
+        if (targetSession) {
+            io.to(targetSocketId).emit('force_logout', 'Сессия завершена с другого устройства.');
+            io.sockets.sockets.get(targetSocketId)?.disconnect();
+            activeSessions.delete(targetSocketId);
+        }
+        // Отправляем обновленный список
+        const sessions = [];
+        for (const [id, data] of activeSessions.entries()) {
+            if (data.username === activeSessions.get(socket.id)?.username) sessions.push(data);
+        }
+        socket.emit('sessions_list', sessions);
     });
 
     socket.on('update_profile', ({ username, newAvatar }) => {
@@ -144,8 +175,7 @@ io.on('connection', (socket) => {
     socket.on('change_password', ({ username, oldPassword, newPassword }) => {
         const users = readData(usersFile);
         const user = users[username];
-        if (!user) return;
-        if (user.password !== oldPassword) return socket.emit('error_message', 'Неверный старый пароль');
+        if (!user || user.password !== oldPassword) return socket.emit('error_message', 'Неверный старый пароль');
         user.password = newPassword;
         writeData(usersFile, users);
         socket.emit('password_changed_success', 'Пароль успешно изменен!');
@@ -171,17 +201,12 @@ io.on('connection', (socket) => {
         }
     });
 
-    // Обработка бана с причиной
     socket.on('admin_toggle_ban', ({ adminUser, targetUser, status, reason }) => {
         if (adminUser !== 'ZberMak') return;
         const users = readData(usersFile);
         if (users[targetUser]) {
             users[targetUser].isBanned = status;
-            if (status) {
-                users[targetUser].banReason = reason;
-            } else {
-                delete users[targetUser].banReason;
-            }
+            if (status) users[targetUser].banReason = reason; else delete users[targetUser].banReason;
             writeData(usersFile, users);
             io.emit('user_banned_event', { username: targetUser, isBanned: status, reason: users[targetUser].banReason });
         }
@@ -197,8 +222,7 @@ io.on('connection', (socket) => {
 
     socket.on('get_all_users', (currentUser) => {
         const users = readData(usersFile);
-        const list = Object.keys(users)
-            .filter(u => u !== currentUser && !users[u].isBanned)
+        const list = Object.keys(users).filter(u => u !== currentUser && !users[u].isBanned)
             .map(u => ({ username: u, avatar: users[u].avatar || defaultUserAvatar, isVerified: users[u].isVerified }));
         socket.emit('all_users_list', list);
     });
@@ -208,8 +232,7 @@ io.on('connection', (socket) => {
         const user = users[currentUser];
         if (!user) return;
         const index = user.blocked.indexOf(targetUser);
-        if (index === -1) user.blocked.push(targetUser);
-        else user.blocked.splice(index, 1);
+        if (index === -1) user.blocked.push(targetUser); else user.blocked.splice(index, 1);
         writeData(usersFile, users);
         socket.emit('profile_updated', user);
     });
